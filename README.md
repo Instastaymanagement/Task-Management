@@ -45,19 +45,18 @@ Groups can be renamed freely: the workflows find them by their monday group id, 
 
 ### Who does what
 
-Some kinds of work always go to the same person, whoever was asked:
+Claude puts each task in a work area, and the task goes to that area's person, whoever was asked:
 
 | Work | Person |
 |---|---|
-| Claims against Airbnb guests (damage, AirCover, deposits) | Anna |
-| Warranty claims | Ivy |
-| Accounting (bookkeeping, invoices, bills, reconciliations, payouts) | Ivy |
-| Cleaning schedules | Anna |
-| Customer support (Category **Guest**) | Split evenly between Anna and Ivy |
+| Customer service: guest replies and requests, reviews, guest refunds, damage claims against guests | Rommel |
+| Maintenance (warranty claims included), cleaning and turnovers, listings and listing optimization | Ian |
+| Purchases, receipts, expenses, invoices, bills, paying cleaners, contractors, vendors and owners | Alex |
+| Everything else (owner communication, hiring, admin) | Whoever was asked. Owner tasks nobody was asked to do go to Rommel. |
 
-Customer support is split by conversation, so the same guest always gets the same person and about half of the guests go to each.
+To change this, edit `AREA_OWNERS` and `CATEGORY_FALLBACK` in `slack_tasks.py`. People are matched to monday users by first name, as it's written in monday (Alex is `Alexsies`).
 
-**Days off:** Anna is off Monday and Tuesday, and Ivy does all her work. Ivy is off Saturday and Sunday, and Anna does all her work. This goes by the day the task is created (Toronto time), and overrides everything above, including someone being @-tagged. Change `DAYS_OFF` and `SUPPORT_TEAM` in `slack_tasks.py` to change it. People are matched to monday users by first name.
+**When someone leaves:** add their first name to `FORMER_STAFF`, and give their areas to someone else. They never get a task again, even if their monday account is still active. Days off aren't covered automatically.
 
 ### Closing and updating tasks
 

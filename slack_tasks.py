@@ -47,7 +47,6 @@ import re
 import sys
 import time
 import urllib.error
-import zlib
 import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
@@ -101,11 +100,20 @@ GUEST_CONTEXT_MESSAGES = 20  # latest messages per guest conversation shown to C
 NOTES_LIMIT = 1900
 NOTE_PREVIEW = 150         # characters of each open task's notes shown to Claude
 
-# Who covers for whom: on these weekdays (Mon=0) the first person is off and the second does all their work
-DAYS_OFF = {"Anna": ({0, 1}, "Ivy"), "Ivy": ({5, 6}, "Anna")}
-# Customer support tasks are split evenly between these people (the same guest stays with the same person)
-SUPPORT_CATEGORY = "Guest"
-SUPPORT_TEAM = ("Anna", "Ivy")
+# Who does what. Claude puts each task in one of these work areas and the task goes to that area's
+# person, whoever was asked. People are matched to monday users by first name ("Alexsies" is Alex).
+AREA_OWNERS = {
+    "customer_service": "Rommel",
+    "maintenance": "Ian",
+    "cleaning": "Ian",
+    "listings": "Ian",
+    "purchases_expenses": "Alexsies",
+}
+OTHER_AREA = "other"   # anything else goes to whoever was asked
+# When nobody was asked, tasks of these categories go to this person instead of staying unassigned
+CATEGORY_FALLBACK = {"Owners": "Rommel"}
+# People who have left. They may still have a monday account, but never get a task.
+FORMER_STAFF = {"Anna", "Ivy"}
 
 # Hospitable property country code -> workspace
 COUNTRY_CODES = {"US": "USA", "CA": "Canada"}
@@ -163,12 +171,14 @@ Rules:
 - title: a short imperative line (under 80 characters) that names the property when one is mentioned, e.g. "Replace smoke detector battery at 600 Sarnia Rd".
 - details: one to three sentences with what is needed and any specifics from the conversation (amounts, times, guest names, unit numbers). Don't invent anything.
 - assignee_ids: the monday user ids of the people who should do it, chosen from the team list. Use whoever was asked or tagged (@name), or who said they would do it. If nobody can be identified, return an empty list. Never assign a guest.
-  These areas always belong to the same person, whoever was asked:
-  - Claims against Airbnb guests (damage claims, AirCover, security deposits, charging a guest for damage): Anna.
-  - Warranty claims (appliances, fixtures, products under warranty): Ivy.
-  - Accounting (bookkeeping, invoices, bills, reconciliations, payouts, reimbursements, expense records): Ivy.
-  - Cleaning schedules (booking and scheduling cleaners and turnovers): Anna.
-  Customer support (category "Guest") is shared between Anna and Ivy and days off are covered automatically after you answer, so don't try to balance or cover for days off yourself.
+  Only use people on the team list. If the person asked isn't on it (they may have left), return an empty list.
+- area: the kind of work, which decides who gets the task. Judge by the work itself, not by who was asked:
+  - "customer_service": anything that means dealing with a guest: replies, check-in and checkout requests, access, lost items, guest parking, reviews, guest refunds and credits, and damage claims against guests (AirCover, security deposits, charging a guest for damage).
+  - "maintenance": repairs, inspections, contractors' visits, heat, plumbing, power, internet, TVs, pests, garbage pickup, and warranty claims on appliances and fixtures.
+  - "cleaning": booking and scheduling cleaners and turnovers, telling cleaners about a late checkout or other change, laundry, putting out or restocking supplies we already have.
+  - "listings": listing content, photos, amenities, optimization, pricing, calendar blocks, licences and permits.
+  - "purchases_expenses": buying or ordering anything (supplies, furniture, parts), deliveries and returns, receipts, expense records, invoices and bills, bookkeeping, and paying or reimbursing cleaners, contractors, vendors and owners.
+  - "other": anything else, such as talking to property owners, management agreements, hiring, internal admin and tools.
 - country: "USA" or "Canada". For guest and Quo conversations use the country in the conversation header. For Slack, use the property, city, or channel; if you can't tell, return "Unknown".
 - property_ids: the Properties Master ids (from the property lists) of the properties the task is about, in the same country as the task. Match street names, nicknames and unit numbers loosely ("Sarnia" = "600 Sarnia Rd"). For guest conversations it is the reservation's property. Empty list if no property is involved (e.g. office or admin work).
 - category: the one that fits best:
@@ -197,7 +207,7 @@ You are also given the open tasks on the boards, each with its id, the conversat
 - action "done": the [NEW] messages show the work is finished, the question was answered, the guest/owner/vendor got the reply they needed, or the task was cancelled or is no longer needed. A host or team reply that fully answers what the task asked for counts ("Reply to X about parking" is done once the parking rules were sent).
 - action "in_progress": someone has started or taken it on but it isn't finished ("I'm on it", "booked the plumber for Monday").
 - action "note": something relevant happened that doesn't change the status (new details, a changed plan, a blocker, a promise of a new date).
-- comment: what a teammate would post on the task in monday: one or two short, plain sentences saying what happened and who did it, in a natural voice. No labels, prefixes, emojis, sign-offs, or mention of automation or AI. E.g. "Ivy sent Heather the street parking rules in Hospitable, so this one's done." or "Waleed's lining up the tech to check the stove; Jeannette is OK with them coming by."
+- comment: what a teammate would post on the task in monday: one or two short, plain sentences saying what happened and who did it, in a natural voice. No labels, prefixes, emojis, sign-offs, or mention of automation or AI. E.g. "Rommel sent Heather the street parking rules in Hospitable, so this one's done." or "Waleed's lining up the tech to check the stove; Jeannette is OK with them coming by."
 - new_deadline: YYYY-MM-DD if the conversation sets or moves the date for the work, otherwise an empty string.
 - item_id: the open task's id, exactly as listed. source_message: the id of the [NEW] message this is based on.
 Early check-in and late checkout requests are only "done" once the guest has a definite answer (approved with the time and any fee, or declined) or withdrew the request. A host reply that puts it off ("please check back the day before", "we'll confirm closer to the date", "let me check with the cleaner") does not finish it: use "note", or leave it out.
@@ -222,13 +232,14 @@ OUTPUT_SCHEMA = {
                     "country": {"type": "string", "enum": ["USA", "Canada", "Unknown"]},
                     "property_ids": {"type": "array", "items": {"type": "integer"}},
                     "category": {"type": "string", "enum": CATEGORIES},
+                    "area": {"type": "string", "enum": [*AREA_OWNERS, OTHER_AREA]},
                     "deadline": {"type": "string"},
                     "stay_date": {"type": "string"},
                     "source": {"type": "string", "enum": ["slack", "hospitable", "quo"]},
                     "source_conversation": {"type": "string"},
                     "source_message": {"type": "string"},
                 },
-                "required": ["title", "details", "assignee_ids", "country", "property_ids", "category", "deadline",
+                "required": ["title", "details", "assignee_ids", "country", "property_ids", "category", "area", "deadline",
                              "stay_date", "source", "source_conversation", "source_message"],
                 "additionalProperties": False,
             },
@@ -938,19 +949,25 @@ def user_ids_by_first_name(m_users):
     return ids
 
 
-def assign_coverage(task, m_users, today):
-    """Split customer support between the support team, then hand work to whoever is on shift today."""
-    ids = user_ids_by_first_name(m_users)
-    people = list(task["assignee_ids"])
-    support = [ids[n.lower()] for n in SUPPORT_TEAM if n.lower() in ids]
-    if task.get("category") == SUPPORT_CATEGORY and support:
-        # crc32, not hash(): it must give the same person for a conversation on every run
-        people = [support[zlib.crc32(task["source_conversation"].encode()) % len(support)]]
-    for name, (days, cover) in DAYS_OFF.items():
-        off, on = ids.get(name.lower()), ids.get(cover.lower())
-        if today.weekday() in days and off in people and on:
-            people = [on if i == off else i for i in people]
-    return list(dict.fromkeys(people))
+def current_staff(m_users):
+    """monday users without the people who have left."""
+    former = {n.lower() for n in FORMER_STAFF}
+    return [u for u in m_users if (u["name"] or "").split()[:1] and u["name"].split()[0].lower() not in former]
+
+
+def assign_people(task, staff):
+    """The person whose area the task is in; for other work whoever was asked, or the category's fallback."""
+    ids = user_ids_by_first_name(staff)
+    area = task.get("area")
+    owner = ids.get(AREA_OWNERS.get(area, "").lower())
+    if owner:
+        return [owner]
+    if area in AREA_OWNERS:
+        log(f"! no monday user named {AREA_OWNERS[area]} for {area}: {task['title']}")
+    valid = {u["id"] for u in staff}
+    people = [i for i in dict.fromkeys(task["assignee_ids"]) if i in valid]
+    fallback = ids.get(CATEGORY_FALLBACK.get(task.get("category"), "").lower())
+    return people or ([fallback] if fallback else [])
 
 
 def build_notes(task, source_line):
@@ -1285,7 +1302,7 @@ def main():
         return
 
     board = load_board()
-    m_users = monday_users()
+    m_users = current_staff(monday_users())
     valid_ids = {u["id"] for u in m_users}
     catalog = {c: property_catalog(c) for c in WORKSPACES}
     today = local_today(now)
@@ -1324,7 +1341,7 @@ def main():
         task["deadline"] = stay_deadline or task["deadline"]
         group_id = (board["upcoming_group_id"] if hold
                     else board["category_group_ids"].get(task.get("category")))
-        task["assignee_ids"] = assign_coverage(task, m_users, today)
+        task["assignee_ids"] = assign_people(task, m_users)
         prop_ids = task_properties(task, country, catalog, (guest or {}).get("hospitable_property_id"))
         prop_names = {r["id"]: r["name"] for r in catalog.get(country) or []}
         where = ", ".join(prop_names[i] for i in prop_ids) or "no property"
