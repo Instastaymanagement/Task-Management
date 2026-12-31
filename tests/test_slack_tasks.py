@@ -301,28 +301,33 @@ class MondayValueTests(unittest.TestCase):
                          "https://insta.slack.com/archives/C1/p1760000000000100")
 
 
-class CoverageTests(unittest.TestCase):
-    USERS = [{"id": 1, "name": "Anna Smith"}, {"id": 2, "name": "Ivy"}, {"id": 3, "name": "Waleed"}]
-    MON, WED, SAT = s.dt.date(2026, 11, 2), s.dt.date(2026, 11, 4), s.dt.date(2026, 10, 31)
+class AssignmentTests(unittest.TestCase):
+    USERS = [{"id": 1, "name": "Anna"}, {"id": 2, "name": "Ivy Monteagudo"}, {"id": 3, "name": "Waleed"},
+             {"id": 4, "name": "Rommel Delos Santos"}, {"id": 5, "name": "Ian Anthony"},
+             {"id": 6, "name": "Alexsies Carmel Castro"}]
+    STAFF = s.current_staff(USERS)
 
-    def test_days_off_are_covered(self):
-        self.assertEqual(s.assign_coverage(task(assignee_ids=[1, 3]), self.USERS, self.MON), [2, 3])
-        self.assertEqual(s.assign_coverage(task(assignee_ids=[1, 2]), self.USERS, self.MON), [2])
-        self.assertEqual(s.assign_coverage(task(assignee_ids=[2]), self.USERS, self.SAT), [1])
-        self.assertEqual(s.assign_coverage(task(assignee_ids=[1]), self.USERS, self.WED), [1])
+    def test_former_staff_are_dropped(self):
+        self.assertEqual([u["id"] for u in self.STAFF], [3, 4, 5, 6])
 
-    def test_support_is_split_and_stable(self):
-        picks = {s.assign_coverage(task(category="Guest", assignee_ids=[3], source_conversation=f"c{i}"),
-                                   self.USERS, self.WED)[0] for i in range(20)}
-        self.assertEqual(picks, {1, 2})
-        one = task(category="Guest", source_conversation="c7")
-        self.assertEqual(s.assign_coverage(one, self.USERS, self.WED), s.assign_coverage(one, self.USERS, self.WED))
+    def test_each_area_goes_to_its_person_whoever_was_asked(self):
+        for area, who in (("customer_service", 4), ("maintenance", 5), ("cleaning", 5), ("listings", 5),
+                          ("purchases_expenses", 6)):
+            for asked in ([], [2], [3], [1, 3]):
+                self.assertEqual(s.assign_people(task(area=area, assignee_ids=asked), self.STAFF), [who])
 
-    def test_support_follows_days_off(self):
-        for i in range(10):
-            t = task(category="Guest", source_conversation=f"c{i}")
-            self.assertEqual(s.assign_coverage(t, self.USERS, self.MON), [2])
-            self.assertEqual(s.assign_coverage(t, self.USERS, self.SAT), [1])
+    def test_other_work_goes_to_whoever_was_asked(self):
+        self.assertEqual(s.assign_people(task(area="other", assignee_ids=[3, 5, 3]), self.STAFF), [3, 5])
+        self.assertEqual(s.assign_people(task(area="other", assignee_ids=[2, 3]), self.STAFF), [3])
+        self.assertEqual(s.assign_people(task(area="other", assignee_ids=[1]), self.STAFF), [])
+
+    def test_owner_tasks_nobody_was_asked_to_do(self):
+        self.assertEqual(s.assign_people(task(area="other", category="Owners", assignee_ids=[2]), self.STAFF), [4])
+        self.assertEqual(s.assign_people(task(area="other", category="Owners", assignee_ids=[3]), self.STAFF), [3])
+
+    def test_missing_area_person_falls_back_to_whoever_was_asked(self):
+        staff = [u for u in self.STAFF if u["id"] != 5]
+        self.assertEqual(s.assign_people(task(area="maintenance", assignee_ids=[3]), staff), [3])
 
 
 class StayRequestTests(unittest.TestCase):
